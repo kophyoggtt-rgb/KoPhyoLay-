@@ -91,7 +91,7 @@ function setupAudio(){
   ac=new AudioContext(); dest=ac.createMediaStreamDestination();
   const s=ac.createMediaElementSource(video); s.connect(dest); s.connect(ac.destination);
   musicGain=ac.createGain(); musicGain.connect(dest); musicGain.connect(ac.destination);
-  sfxGain=ac.createGain(); sfxGain.gain.value=.25; sfxGain.connect(dest); sfxGain.connect(ac.destination);
+  sfxGain=ac.createGain(); sfxGain.gain.value=.5; sfxGain.connect(dest); sfxGain.connect(ac.destination);
 }
 function segments(){
   if($('cut').checked && audio){
@@ -234,6 +234,16 @@ function blip(type){
   v.gain.setValueAtTime(type==='whoosh'?.25:.8,t); v.gain.exponentialRampToValueAtTime(.001,t+len);
   o.connect(v); v.connect(sfxGain); o.start(t); o.stop(t+len);
 }
+// A sound for everything that animates in. Fired when it is first on screen.
+function cues(out){
+  const t=video.currentTime;
+  const once=(key,type)=>{ if(!fired.has(key)){ fired.add(key); blip(type); } };
+  sounds.forEach((x,k)=>{ if(t>=x.t && t<x.t+.3) once('s'+k,x.type); });
+  if($('title').value.trim() && out<3){ once('title','whoosh'); }
+  heads.forEach((h,k)=>{ if(t>=h.start && t<h.end && (h.kicker||h.big) && !scenes.some(x=>t>=x.start&&t<x.end)){ once('h'+k,'whoosh'); if(t>=h.start+.15) once('hb'+k,'pop'); } });
+  scenes.forEach((x,k)=>{ if(t<x.start||t>=x.end) return; once('c'+k,'whoosh'); if(t>=x.start+.2) once('ci'+k,'ding');
+    x.items.forEach((_,i)=>{ if(t>=x.start+.35+i*.25) once('c'+k+'-'+i,'pop'); }); });
+}
 function draw(out,total,index,segAge){
   const W=cv.width,H=cv.height; g.fillStyle='#000'; g.fillRect(0,0,W,H);
   const vw=video.videoWidth, vh=video.videoHeight;
@@ -307,7 +317,7 @@ async function go(record){
         else if(now-moved>5000) return res();
         else if(now-moved>1500 && video.paused) video.play().catch(()=>{});
         const age=Math.max(0,video.currentTime-a);
-        sounds.forEach((s,k)=>{ if(!fired.has(k) && video.currentTime>=s.t && video.currentTime<s.t+.3){ fired.add(k); blip(s.type); } });
+        cues(done+age);
         try{ draw(done+age,total,i,age); }catch(err){ console.error(err); }
         say(`${record?'ထုတ်နေပါတယ်':'ကြည့်နေပါတယ်'} ${Math.min(100,Math.round((done+age)/total*100))}%`);
         requestAnimationFrame(tick); }; tick(); });
@@ -457,7 +467,7 @@ function apply(d,list,pcm){
   scenes=(d.scenes||[]).filter(c=>at(c.clip)).map(c=>{ const r=at(c.clip); return {start:r[0],end:Math.min(r[1],r[0]+3),emoji:str(c.emoji).slice(0,8),kicker:str(c.kicker).slice(0,30),big:str(c.big).slice(0,30),items:(Array.isArray(c.items)?c.items:[]).map(x=>str(x).slice(0,30)).filter(Boolean).slice(0,3)}; }).filter(c=>c.start>=2.5);
   const hs=(d.heads||[]).filter(h=>at(h.clip)).map(h=>({start:at(h.clip)[0],kicker:str(h.kicker).slice(0,30),big:str(h.big).slice(0,30)})).sort((x,y)=>x.start-y.start);
   heads=hs.map((h,i)=>({...h,end:Math.min(h.start+5,hs[i+1]?hs[i+1].start:Infinity)}));
-  sounds=[...scenes.map(x=>({t:x.start,type:'whoosh'})),...(d.sounds||[]).filter(x=>at(x.clip)).map(x=>({t:at(x.clip)[0]+0.05,type:str(x.type)}))];
+  sounds=[...(d.sounds||[]).filter(x=>at(x.clip)).map(x=>({t:at(x.clip)[0]+0.05,type:str(x.type)}))];
   $('title').value=heads.some(h=>h.start<1)?'':str(d.title).slice(0,80); showCaps();
 }
 function showCaps(){
