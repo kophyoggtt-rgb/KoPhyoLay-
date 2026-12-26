@@ -40,6 +40,7 @@ video#src{position:fixed;left:0;top:0;width:2px;height:2px;opacity:.01;pointer-e
 <canvas id="cv" width="720" height="1280"></canvas>
 <div class="row"><button class="btn" id="play" disabled>▶ ကြည့်မယ်</button><button class="btn" id="stop" disabled>■ ရပ်မယ်</button></div>
 
+<div class="card" id="headbox" hidden><b>ခေါင်းစဉ်ကြီး ပြင်ရန်</b><div id="heads"></div></div>
 <div class="card" id="capbox" hidden><b>စာတန်း ပြင်ရန်</b><div id="caps"></div></div>
 
 <div class="card">
@@ -139,8 +140,9 @@ function headLine(text,y,size,color,age){
 }
 function headline(kicker,big,age,low){
   const u=Math.min(cv.width,cv.height), H=cv.height, d=low?.04:0;
-  headLine(kicker,H*(.085+d),Math.round(u*.084),theme().a,age);
-  headLine(big,H*((kicker?.16:.12)+d),Math.round(u*.155),'#f6f4f1',age-.12);
+  const y=H*(.075+d);
+  headLine(kicker,y,Math.round(u*.08),theme().a,age);
+  headLine(big,kicker?y+u*.2:H*(.12+d),Math.round(u*.145),'#f6f4f1',age-.12);
 }
 let segmenter=null, segLoading=null;
 const MP='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
@@ -460,6 +462,10 @@ function apply(d,list,pcm){
 }
 function showCaps(){
   $('capbox').hidden=!caps.length;
+  const field=(label,obj,key)=>{ const l=document.createElement('label'); l.className='f'; const i=document.createElement('input'); i.type='text'; i.value=obj[key];
+    i.onfocus=()=>{ if(!run) seek(obj.start+0.8).then(still); }; i.oninput=()=>{obj[key]=i.value; still();}; l.append(label,i); return l; };
+  $('heads').replaceChildren(...[...heads,...scenes].sort((a,b)=>a.start-b.start).flatMap(h=>[field(h.start.toFixed(1)+' s - အပေါ်စာသေး',h,'kicker'),field('အပေါ်စာကြီး',h,'big')]));
+  $('headbox').hidden=!(heads.length||scenes.length);
   $('caps').replaceChildren(...caps.map(c=>{ const l=document.createElement('label'); l.className='f'; const i=document.createElement('input'); i.type='text'; i.value=c.text;
     i.oninput=()=>c.text=i.value; l.append(c.start.toFixed(1)+' s',i); return l; }));
 }
