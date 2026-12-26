@@ -92,7 +92,11 @@ function setupAudio(){
   sfxGain=ac.createGain(); sfxGain.gain.value=.25; sfxGain.connect(dest); sfxGain.connect(ac.destination);
 }
 function segments(){
-  if($('cut').checked && audio) return findSegments(audio.data, audio.rate, +$('sens').value);
+  if($('cut').checked && audio){
+    const all=[...findSegments(audio.data, audio.rate, +$('sens').value), ...caps.map(c=>[c.start,c.end])].sort((a,b)=>a[0]-b[0]), out=[];
+    for(const [a,b] of all){ const last=out[out.length-1]; if(last && a<=last[1]+0.1) last[1]=Math.max(last[1],b); else out.push([a,b]); }
+    return out;
+  }
   const d=isFinite(video.duration)?video.duration:(audio?audio.data.length/audio.rate:36000);
   return [[0,d]];
 }
@@ -273,7 +277,7 @@ $('key').value=store('kpl-key')||''; $('remember').checked=!!$('key').value;
 const keep=()=>store('kpl-key',$('remember').checked?$('key').value.trim():'');
 $('remember').onchange=keep; $('key').onchange=()=>{keep();loadModels().catch(e=>say(e.message));};
 async function api(path,body){
-  const r=await fetch(API+path,{method:body?'POST':'GET',headers:{'x-goog-api-key':$('key').value.trim(),...(body&&{'Content-Type':'application/json'})},body:body&&JSON.stringify(body),signal:AbortSignal.timeout(body?75000:30000)});
+  const r=await fetch(API+path,{method:body?'POST':'GET',headers:{'x-goog-api-key':$('key').value.trim(),...(body&&{'Content-Type':'application/json'})},body:body&&JSON.stringify(body),signal:AbortSignal.timeout(!body?30000:path.includes('lite')?75000:150000)});
   const j=await r.json().catch(()=>({}));
   if(!r.ok) throw Object.assign(new Error(r.status===429?'Gemini အသုံးပြုခွင့် ပြည့်သွားပါပြီ (429)။ ခဏနေ ပြန်စမ်းပါ။':(j.error?.message||'Gemini error '+r.status)),{status:r.status});
   return j;
@@ -305,7 +309,7 @@ const PROMPT=`You are a short-video editor. Listen to the audio (usually Burmese
 {"title":"short hook, max 30 characters","captions":[{"start":0.0,"end":1.2,"text":"exact spoken words","highlight":"one key word copied from text"}],
 "scenes":[{"start":0.0,"end":2.0,"emoji":"one emoji","big":"1-3 words or a number","sub":"short line"}],
 "sounds":[{"t":0.0,"type":"pop|whoosh|ding"}]}
-Rules: times are seconds from the start and must match the speech closely. Write captions in the spoken language using Myanmar Unicode, never translate, each at most 28 characters, no overlaps. 2-4 scenes per 30 seconds, each 1.5-2.5 seconds, never in the first 3 seconds, matching what is said at that moment. A few sounds on important moments.`;
+Rules: transcribe verbatim, word for word, exactly what the speaker says. Never paraphrase, summarise, correct or invent words. Cover ALL speech from the first word to the last; skip nothing. Times are seconds from the start and must match the speech closely. Write captions in the spoken language using Myanmar Unicode, never translate, each at most 28 characters, no overlaps. 2-4 scenes per 30 seconds, each 1.5-2.5 seconds, never in the first 3 seconds, matching what is said at that moment. A few sounds on important moments.`;
 function apply(d){
   const max=audio.buf.duration, num=x=>Math.max(0,Math.min(max,Number(x)||0)), str=x=>String(x??'').slice(0,120);
   const span=x=>({start:num(x.start),end:num(x.end)});
@@ -327,7 +331,7 @@ $('ai').onclick=async()=>{
   try{
     say('🤖 AI က နားထောင်နေပါတယ်… (ခဏစောင့်ပါ)');
     if(!$('model').value) await loadModels();
-    const body={contents:[{parts:[{text:PROMPT},{inline_data:{mime_type:'audio/wav',data:await wav(audio.buf)}}]}],generationConfig:{responseMimeType:'application/json'}};
+    const body={contents:[{parts:[{text:PROMPT},{inline_data:{mime_type:'audio/wav',data:await wav(audio.buf)}}]}],generationConfig:{responseMimeType:'application/json',temperature:0}};
     const all=[...$('model').options].map(o=>o.value), list=[...new Set([$('model').value,...all.filter(n=>n.includes('lite')).slice(0,2),...all.filter(n=>!n.includes('pro'))])].slice(0,6);
     let ok=false, last;
     for(let k=0;k<list.length && !ok;k++){
@@ -339,7 +343,7 @@ $('ai').onclick=async()=>{
         ok=true; $('model').value=list[k]; clearInterval(timer);
       }catch(e){
         clearInterval(timer);
-        last=e.name==='TimeoutError'?new Error('Gemini က ၇၅ စက္ကန့်အတွင်း အဖြေမပြန်ပါ'):e; if([400,401,403].includes(e.status)) throw e;
+        last=e.name==='TimeoutError'?new Error('Gemini က အချိန်မီ အဖြေမပြန်ပါ'):e; if([400,401,403].includes(e.status)) throw e;
         if(k<list.length-1){ say(`${list[k]} မရပါ။ နောက် model ကို ပြောင်းနေပါတယ်…`); await new Promise(r=>setTimeout(r,3000)); }
       }
     }
