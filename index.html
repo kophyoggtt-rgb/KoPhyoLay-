@@ -273,7 +273,7 @@ $('key').value=store('kpl-key')||''; $('remember').checked=!!$('key').value;
 const keep=()=>store('kpl-key',$('remember').checked?$('key').value.trim():'');
 $('remember').onchange=keep; $('key').onchange=()=>{keep();loadModels().catch(e=>say(e.message));};
 async function api(path,body){
-  const r=await fetch(API+path,{method:body?'POST':'GET',headers:{'x-goog-api-key':$('key').value.trim(),...(body&&{'Content-Type':'application/json'})},body:body&&JSON.stringify(body),signal:AbortSignal.timeout(240000)});
+  const r=await fetch(API+path,{method:body?'POST':'GET',headers:{'x-goog-api-key':$('key').value.trim(),...(body&&{'Content-Type':'application/json'})},body:body&&JSON.stringify(body),signal:AbortSignal.timeout(body?75000:30000)});
   const j=await r.json().catch(()=>({}));
   if(!r.ok) throw Object.assign(new Error(r.status===429?'Gemini အသုံးပြုခွင့် ပြည့်သွားပါပြီ (429)။ ခဏနေ ပြန်စမ်းပါ။':(j.error?.message||'Gemini error '+r.status)),{status:r.status});
   return j;
@@ -328,16 +328,18 @@ $('ai').onclick=async()=>{
     say('🤖 AI က နားထောင်နေပါတယ်… (ခဏစောင့်ပါ)');
     if(!$('model').value) await loadModels();
     const body={contents:[{parts:[{text:PROMPT},{inline_data:{mime_type:'audio/wav',data:await wav(audio.buf)}}]}],generationConfig:{responseMimeType:'application/json'}};
-    const all=[...$('model').options].map(o=>o.value), list=[...new Set([$('model').value,...all.filter(n=>!n.includes('pro'))])].slice(0,7);
+    const all=[...$('model').options].map(o=>o.value), list=[...new Set([$('model').value,...all.filter(n=>n.includes('lite')).slice(0,2),...all.filter(n=>!n.includes('pro'))])].slice(0,6);
     let ok=false, last;
     for(let k=0;k<list.length && !ok;k++){
-      say(`🤖 AI က နားထောင်နေပါတယ်… ${list[k]} (${k+1}/${list.length})`);
+      const t0=Date.now(), show=()=>say(`🤖 AI က နားထောင်နေပါတယ်… ${list[k]} (${k+1}/${list.length}) · ${Math.round((Date.now()-t0)/1000)}s`);
+      show(); const timer=setInterval(show,1000);
       try{
         const j=await api(`models/${list[k]}:generateContent`,body);
         apply(JSON.parse((j.candidates?.[0]?.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||'').join('')));
-        ok=true; $('model').value=list[k];
+        ok=true; $('model').value=list[k]; clearInterval(timer);
       }catch(e){
-        last=e; if([400,401,403].includes(e.status)) throw e;
+        clearInterval(timer);
+        last=e.name==='TimeoutError'?new Error('Gemini က ၇၅ စက္ကန့်အတွင်း အဖြေမပြန်ပါ'):e; if([400,401,403].includes(e.status)) throw e;
         if(k<list.length-1){ say(`${list[k]} မရပါ။ နောက် model ကို ပြောင်းနေပါတယ်…`); await new Promise(r=>setTimeout(r,3000)); }
       }
     }
