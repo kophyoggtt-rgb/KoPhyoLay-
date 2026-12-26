@@ -83,7 +83,7 @@ function findSegments(data, rate, sens){
 
 const $=id=>document.getElementById(id);
 const video=$('src'), cv=$('cv'), g=cv.getContext('2d');
-let ac, dest, musicGain, musicBuf, musicNode, audio=null, ready=false, run=null, result=null, caps=[], scenes=[], sounds=[], heads=[], sfxGain, fired=new Set();
+let ac, dest, musicGain, musicBuf, musicNode, audio=null, ready=false, run=null, result=null, caps=[], scenes=[], sounds=[], heads=[], stickers=[], sfxGain, fired=new Set();
 const say=t=>$('status').textContent=t;
 
 function setupAudio(){
@@ -215,6 +215,24 @@ function spoken(text,p){
   for(const w of words){ n+=w.length; if(n>at && w.trim()) return w.trim(); }
   return '';
 }
+// Animated icon card that follows what is being said.
+function sticker(x,i,t){
+  const W=cv.width,H=cv.height,u=Math.min(W,H),c=theme(),age=t-x.start,left=x.end-t;
+  const size=u*.2, cx=i%2?W-size*.75:size*.75, cy=H*.62;
+  g.save(); g.globalAlpha=Math.max(0,Math.min(1,age/.12,left/.2));
+  g.translate(cx+(i%2?1:-1)*(1-pop(age))*size, cy+Math.sin(age*4)*8);
+  const e=Math.max(.01,pop(age)); g.scale(e,e); g.rotate((i%2?1:-1)*(.07+(1-e)*.5));
+  g.strokeStyle=c.a; g.lineWidth=4; g.globalAlpha*=Math.max(0,1-age); g.beginPath(); g.arc(0,0,size*(.5+age*.5),0,7); g.stroke();
+  g.globalAlpha=Math.max(0,Math.min(1,age/.12,left/.2));
+  g.shadowColor='rgba(0,0,0,.5)'; g.shadowBlur=20; g.shadowOffsetY=8; g.fillStyle=c.a; box(-size/2,-size/2,size,size,size*.26); g.fill(); g.shadowColor='transparent';
+  g.textAlign='center'; g.textBaseline='middle'; g.fillStyle='#fff'; g.font=`${Math.round(size*.62)}px sans-serif`; g.fillText(x.emoji,0,size*.03);
+  if(x.label){
+    g.font=`800 ${Math.round(u*.036)}px "Noto Sans Myanmar", sans-serif`;
+    const w=Math.min(size*1.45,g.measureText(x.label).width+24), h=u*.072, y=size/2+h*.3;
+    g.fillStyle='rgba(16,13,12,.88)'; box(-w/2,y,w,h,h/2); g.fill(); g.fillStyle='#fff'; g.fillText(x.label,0,y+h/2,w-16);
+  }
+  g.restore();
+}
 function caption(cap){
   const W=cv.width,H=cv.height,size=Math.round(Math.min(W,H)*.042);
   g.save(); g.font=`600 ${size}px "Noto Sans Myanmar", sans-serif`; g.textAlign='left'; g.textBaseline='middle';
@@ -243,6 +261,7 @@ function cues(out){
   sounds.forEach((x,k)=>{ if(t>=x.t && t<x.t+.3) once('s'+k,x.type); });
   if($('title').value.trim() && out<3){ once('title','whoosh'); }
   heads.forEach((h,k)=>{ if(t>=h.start && t<h.end && (h.kicker||h.big) && !scenes.some(x=>t>=x.start&&t<x.end)){ once('h'+k,'whoosh'); if(t>=h.start+.15) once('hb'+k,'pop'); } });
+  stickers.forEach((x,k)=>{ if(t>=x.start && t<x.end && !scenes.some(y=>t>=y.start&&t<y.end)) once('k'+k,'pop'); });
   scenes.forEach((x,k)=>{ if(t<x.start||t>=x.end) return; once('c'+k,'whoosh'); if(t>=x.start+.2) once('ci'+k,'ding');
     x.items.forEach((_,i)=>{ if(t>=x.start+.35+i*.25) once('c'+k+'-'+i,'pop'); }); });
 }
@@ -279,6 +298,8 @@ function draw(out,total,index,segAge){
     if(age<show) card(pts[i],H*0.73,Math.round(W*(W>H?.03:.048)),age,show-age,'rgba(13,20,48,.88)','#ffffff');
   }
   card($('tag').value.trim(),H*0.93,Math.round(Math.min(W,H)*.032),1,1,'rgba(0,0,0,.55)','#f4c24f');
+  const si=stickers.findIndex(x=>t>=x.start&&t<x.end);
+  if(si>=0 && !sc) sticker(stickers[si],si,t);
   const cap=caps.find(c=>t>=c.start&&t<c.end);
   if(cap && cap.text) caption(cap);
   g.fillStyle=theme().a; g.fillRect(0,0,W*Math.min(1,out/total),8);
@@ -343,7 +364,7 @@ async function go(record){
 
 $('file').onchange=async e=>{
   const f=e.target.files[0]; if(!f) return;
-  ready=false; audio=null; result=null; caps=[]; scenes=[]; sounds=[]; heads=[]; showCaps(); $('title').value=''; $('save').hidden=$('share').hidden=true; busy(false); say('Video ဖတ်နေပါတယ်…');
+  ready=false; audio=null; result=null; caps=[]; scenes=[]; sounds=[]; heads=[]; stickers=[]; showCaps(); $('title').value=''; $('save').hidden=$('share').hidden=true; busy(false); say('Video ဖတ်နေပါတယ်…');
   URL.revokeObjectURL(video.src); video.src=URL.createObjectURL(f);
   try{ await new Promise((res,rej)=>{video.onloadeddata=res;video.onerror=rej;}); }
   catch(err){ return say('ဒီ video ကို ဖွင့်လို့မရပါ။ MP4 နဲ့ စမ်းကြည့်ပါ။'); }
@@ -383,7 +404,7 @@ $('key').value=store('kpl-key')||''; $('remember').checked=!!$('key').value;
 const keep=()=>store('kpl-key',$('remember').checked?$('key').value.trim():'');
 $('remember').onchange=keep; $('key').onchange=()=>{keep();loadModels().catch(e=>say(e.message));};
 async function api(path,body){
-  const r=await fetch(API+path,{method:body?'POST':'GET',headers:{'x-goog-api-key':$('key').value.trim(),...(body&&{'Content-Type':'application/json'})},body:body&&JSON.stringify(body),signal:AbortSignal.timeout(!body?30000:path.includes('lite')?75000:150000)});
+  const r=await fetch(API+path,{method:body?'POST':'GET',headers:{'x-goog-api-key':$('key').value.trim(),...(body&&{'Content-Type':'application/json'})},body:body&&JSON.stringify(body),signal:AbortSignal.timeout(!body?30000:path.includes('lite')?60000:90000)});
   const j=await r.json().catch(()=>({}));
   if(!r.ok) throw Object.assign(new Error(r.status===429?'Gemini အသုံးပြုခွင့် ပြည့်သွားပါပြီ (429)။ ခဏနေ ပြန်စမ်းပါ။':(j.error?.message||'Gemini error '+r.status)),{status:r.status});
   return j;
@@ -448,12 +469,12 @@ const PROMPT=`The audio below is one recording (usually Burmese speech) split in
 Step 1: for EVERY clip, write exactly the words spoken in that clip, word for word, in the spoken language (Myanmar Unicode for Burmese). Never translate, paraphrase, summarise, tidy up or invent words. A word cut at a clip edge goes in only one of the two clips. If a clip has no speech, use "".
 Step 2: add a few edit ideas based on what you heard.
 Return JSON only:
-{"clips":[{"n":1,"text":"spoken words","highlight":"one key word copied from text"}],
+{"clips":[{"n":1,"text":"spoken words","highlight":"one key word copied from text","emoji":"one emoji that shows what is said in this clip","label":"the idea of this clip, max 14 characters"}],
 "title":"short hook, max 30 characters",
 "heads":[{"clip":1,"kicker":"short lead-in, max 18 characters","big":"punchy key phrase, max 16 characters"}],
 "scenes":[{"clip":2,"emoji":"one emoji","kicker":"max 18 characters","big":"max 16 characters","items":["up to 3 short points, max 20 characters each"]}],
 "sounds":[{"clip":2,"type":"pop|whoosh|ding"}]}
-Heads are big on-screen titles in the spoken language: one for about every second clip, including clip 1, summing up what is said right then. Scenes are full-screen graphics: about 3 per 30 seconds, never on clip 1; use items only when the speaker lists or explains points.`;
+Heads are big on-screen titles in the spoken language: one for about every second clip, including clip 1, summing up what is said right then. Every clip with speech MUST have its own emoji and label matching its words. Scenes are full-screen graphics: about 4 per 30 seconds, never on clip 1; use items only when the speaker lists or explains points.`;
 async function request(){
   const pcm=await pcm16(audio.buf), list=splitClips(pcm,16000), parts=[{text:PROMPT}];
   for(let i=0;i<list.length;i++) parts.push({text:`Clip ${i+1}:`},{inline_data:{mime_type:'audio/wav',data:await wav(pcm.subarray(Math.round(list[i][0]*16000),Math.round(list[i][1]*16000)))}});
@@ -461,10 +482,11 @@ async function request(){
 }
 function apply(d,list,pcm){
   const str=x=>String(x??'').slice(0,600), at=n=>list[Math.round(Number(n))-1];
-  const next=[];
+  const next=[]; stickers=[];
   for(const c of d.clips||[]){
     const r=at(c.n), text=str(c.text).trim(); if(!r||!text) continue;
     const [a,b]=voiced(pcm,16000,r[0],r[1]), ps=pieces(text), len=ps.reduce((n,p)=>n+p.length,0);
+    if(c.emoji) stickers.push({start:a,end:Math.min(b+.3,r[1]),emoji:str(c.emoji).slice(0,8),label:str(c.label).slice(0,24)});
     let t=a; for(const p of ps){ const e=t+(b-a)*p.length/len; next.push({start:t,end:e,text:p,hl:str(c.highlight)}); t=e; }
   }
   if(!next.length) throw new Error('စကားသံ စာတန်း မရပါ');
