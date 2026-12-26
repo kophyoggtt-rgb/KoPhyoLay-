@@ -138,13 +138,13 @@ function headLine(text,y,size,color,age){
   g.shadowColor='rgba(0,0,0,.65)'; g.shadowBlur=14; g.shadowOffsetY=4; g.fillStyle=color; g.fillText(text,0,0);
   g.restore();
 }
-function headline(kicker,big,age,low){
-  const u=Math.min(cv.width,cv.height), H=cv.height, d=low?.04:0;
-  const y=H*(.075+d);
+function headline(kicker,big,age,bigY){
+  const u=Math.min(cv.width,cv.height), H=cv.height;
+  const y=bigY?bigY-u*.19:H*.075;
   headLine(kicker,y,Math.round(u*.08),theme().a,age);
-  headLine(big,kicker?y+u*.2:H*(.12+d),Math.round(u*.145),'#f6f4f1',age-.12);
+  headLine(big,bigY||(kicker?y+u*.2:H*.12),Math.round(u*.145),'#f6f4f1',age-.12);
 }
-let segmenter=null, segLoading=null;
+let segmenter=null, segLoading=null, headY=0;
 const MP='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
 const maskCv=document.createElement('canvas'), cut=document.createElement('canvas');
 function loadSegmenter(){
@@ -158,7 +158,7 @@ function loadSegmenter(){
     }catch(e){ console.warn('segmenter',e); segLoading=null; }
   })());
 }
-// Draws the person again on top of the headline. r = where the video frame was drawn.
+// Cuts the person out. r = where the video frame was drawn. Returns the cut-out and the top of the head.
 function person(r){
   const res=segmenter.segmentForVideo(video,performance.now());
   try{
@@ -167,10 +167,12 @@ function person(r){
     const mg=maskCv.getContext('2d'), img=mg.createImageData(m.width,m.height);
     for(let i=0;i<data.length;i++) img.data[i*4+3]=Math.max(0,Math.min(1,(data[i]-.35)*3))*255;
     mg.putImageData(img,0,0);
+    let top=null;
+    for(let y=0;y<m.height && top===null;y++){ let n=0; for(let x=0;x<m.width;x++) if(data[y*m.width+x]>.6) n++; if(n>m.width*.08) top=r[1]+y/m.height*r[3]; }
     cut.width=cv.width; cut.height=cv.height; const c=cut.getContext('2d');
     c.filter=$('look').value; c.drawImage(video,...r); c.filter='none';
     c.globalCompositeOperation='destination-in'; c.drawImage(maskCv,...r);
-    g.drawImage(cut,0,0);
+    return {cut,top};
   } finally { res.close(); }
 }
 function shade(y0,y1,a0,a1){
@@ -263,9 +265,12 @@ function draw(out,total,index,segAge){
   else {
     shade(H*.62,H,0,.72);
     if(hd || out<head){
-      const low=!!(segmenter && frame && $('behind').checked);
-      shade(0,H*.34,.6,0); if(out<head) headline('',title,out,low); else headline(hd.kicker,hd.big,t-hd.start,low);
-      if(low){ try{ person(frame); }catch(e){ console.warn(e); segmenter=null; } }
+      let p=null;
+      if(segmenter && frame && $('behind').checked){ try{ p=person(frame); }catch(e){ console.warn(e); segmenter=null; } }
+      let bigY=0;
+      if(p && p.top!==null){ const u=Math.min(W,H), want=Math.max(u*.3,Math.min(H*.4,p.top-u*.02)); headY=headY?headY+(want-headY)*.2:want; bigY=headY; }
+      shade(0,H*.4,.6,0); if(out<head) headline('',title,out,bigY); else headline(hd.kicker,hd.big,t-hd.start,bigY);
+      if(p) g.drawImage(p.cut,0,0);
     }
   }
   const pts=$('points').value.split('\n').map(s=>s.trim()).filter(Boolean);
@@ -468,6 +473,13 @@ function apply(d,list,pcm){
   const hs=(d.heads||[]).filter(h=>at(h.clip)).map(h=>({start:at(h.clip)[0],kicker:str(h.kicker).slice(0,30),big:str(h.big).slice(0,30)})).sort((x,y)=>x.start-y.start);
   heads=hs.map((h,i)=>({...h,end:Math.min(h.start+5,hs[i+1]?hs[i+1].start:Infinity)}));
   sounds=[...(d.sounds||[]).filter(x=>at(x.clip)).map(x=>({t:at(x.clip)[0]+0.05,type:str(x.type)}))];
+  const want=Math.max(1,Math.floor(audio.buf.duration/10));
+  for(const h of heads){
+    if(scenes.length>=want) break;
+    if(h.start<3 || scenes.some(x=>Math.abs(x.start-h.start)<5)) continue;
+    scenes.push({start:h.start,end:Math.min(h.start+2.4,h.end,audio.buf.duration),emoji:'✨',kicker:h.kicker,big:h.big,items:[]});
+  }
+  scenes.sort((x,y)=>x.start-y.start);
   $('title').value=heads.some(h=>h.start<1)?'':str(d.title).slice(0,80); showCaps();
 }
 function showCaps(){
@@ -504,7 +516,7 @@ $('ai').onclick=async()=>{
       }
     }
     if(!ok) throw last;
-    say(`ပြီးပါပြီ ✅ စာတန်း ${caps.length} ကြောင်း၊ motion ${scenes.length} ခု။ "ကြည့်မယ်" နှိပ်ပြီး စစ်ပါ`);
+    say(`ပြီးပါပြီ ✅ စာတန်း ${caps.length} ကြောင်း၊ motion ${scenes.length} ခု။ "ကြည့်မယ်" နှိပ်ပြီး စစ်ပါ (${$('model').value} · လူခွဲ ${segmenter?'ရ':'မရ'})`);
   }catch(e){ say('AI အဆင်မပြေပါ: '+e.message); }
   run=null; busy(false); still();
 };
