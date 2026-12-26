@@ -213,11 +213,16 @@ async function go(record){
       const [a,b]=segs[i];
       await seek(a); await video.play();
       if(rec){ rec.state==='inactive'?rec.start(1000):rec.resume(); }
+      let seen=video.currentTime, moved=performance.now();
       await new Promise(res=>{ const tick=()=>{
         if(me.cancel||video.ended||video.currentTime>=b) return res();
+        const now=performance.now();
+        if(video.currentTime!==seen){ seen=video.currentTime; moved=now; }
+        else if(now-moved>5000) return res();
+        else if(now-moved>1500 && video.paused) video.play().catch(()=>{});
         const age=Math.max(0,video.currentTime-a);
         sounds.forEach((s,k)=>{ if(!fired.has(k) && video.currentTime>=s.t && video.currentTime<s.t+.3){ fired.add(k); blip(s.type); } });
-        draw(done+age,total,i,age);
+        try{ draw(done+age,total,i,age); }catch(err){ console.error(err); }
         say(`${record?'ထုတ်နေပါတယ်':'ကြည့်နေပါတယ်'} ${Math.min(100,Math.round((done+age)/total*100))}%`);
         requestAnimationFrame(tick); }; tick(); });
       if(rec && rec.state==='recording') rec.pause();
@@ -295,28 +300,76 @@ async function loadModels(){
   if(names.includes(old)) $('model').value=old;
   if(!names.length) throw new Error('သုံးလို့ရတဲ့ model မတွေ့ပါ');
 }
-async function wav(buf){
+async function pcm16(buf){
   const rate=16000, off=new OfflineAudioContext(1,Math.ceil(buf.duration*rate),rate), src=off.createBufferSource();
   src.buffer=buf; src.connect(off.destination); src.start();
-  const d=(await off.startRendering()).getChannelData(0), v=new DataView(new ArrayBuffer(44+d.length*2));
+  return (await off.startRendering()).getChannelData(0);
+}
+function wav(d){
+  const rate=16000, v=new DataView(new ArrayBuffer(44+d.length*2));
   const str=(o,t)=>[...t].forEach((c,i)=>v.setUint8(o+i,c.charCodeAt(0)));
   str(0,'RIFF'); v.setUint32(4,36+d.length*2,true); str(8,'WAVEfmt '); v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,1,true);
   v.setUint32(24,rate,true); v.setUint32(28,rate*2,true); v.setUint16(32,2,true); v.setUint16(34,16,true); str(36,'data'); v.setUint32(40,d.length*2,true);
   for(let i=0;i<d.length;i++) v.setInt16(44+i*2,Math.max(-1,Math.min(1,d[i]))*32767,true);
   return new Promise(res=>{const r=new FileReader(); r.onload=()=>res(r.result.split(',')[1]); r.readAsDataURL(new Blob([v]));});
 }
-const PROMPT=`You are a short-video editor. Listen to the audio (usually Burmese). Return JSON only:
-{"title":"short hook, max 30 characters","captions":[{"start":0.0,"end":1.2,"text":"exact spoken words","highlight":"one key word copied from text"}],
-"scenes":[{"start":0.0,"end":2.0,"emoji":"one emoji","big":"1-3 words or a number","sub":"short line"}],
-"sounds":[{"t":0.0,"type":"pop|whoosh|ding"}]}
-Rules: transcribe verbatim, word for word, exactly what the speaker says. Never paraphrase, summarise, correct or invent words. Cover ALL speech from the first word to the last; skip nothing. Times are seconds from the start and must match the speech closely. Write captions in the spoken language using Myanmar Unicode, never translate, each at most 28 characters, no overlaps. 2-4 scenes per 30 seconds, each 1.5-2.5 seconds, never in the first 3 seconds, matching what is said at that moment. A few sounds on important moments.`;
-function apply(d){
-  const max=audio.buf.duration, num=x=>Math.max(0,Math.min(max,Number(x)||0)), str=x=>String(x??'').slice(0,120);
-  const span=x=>({start:num(x.start),end:num(x.end)});
-  caps=(d.captions||[]).map(c=>({...span(c),text:str(c.text),hl:str(c.highlight)})).filter(c=>c.end>c.start&&c.text);
-  scenes=(d.scenes||[]).map(c=>({...span(c),emoji:str(c.emoji).slice(0,8),big:str(c.big),sub:str(c.sub)})).filter(c=>c.end>c.start);
-  sounds=[...scenes.map(x=>({t:x.start,type:'whoosh'})),...(d.sounds||[]).map(x=>({t:num(x.t),type:str(x.type)}))];
-  $('title').value=str(d.title); showCaps();
+// Split the WHOLE audio into 3-6 s clips, cutting at the quietest point, so no speech is left out.
+function splitClips(d,rate){
+  const dur=d.length/rate, win=Math.round(rate*0.1), out=[];
+  const power=t=>{ let s=0; const i0=Math.round(t*rate); for(let i=i0;i<i0+win&&i<d.length;i++) s+=d[i]*d[i]; return s; };
+  let a=0;
+  while(dur-a>6){ let best=a+4.5, low=Infinity;
+    for(let t=a+3;t<=a+6;t+=0.05){ const p=power(t); if(p<low){low=p;best=t+0.05;} }
+    out.push([a,best]); a=best; }
+  out.push([a,dur]); return out;
+}
+// Where the voice starts and ends inside one clip.
+function voiced(d,rate,a,b){
+  const win=Math.round(rate*0.02), rms=[];
+  for(let i=Math.round(a*rate);i<Math.round(b*rate);i+=win){ let s=0; for(let j=i;j<i+win&&j<d.length;j++) s+=d[j]*d[j]; rms.push(Math.sqrt(s/win)); }
+  const th=Math.max(...rms,0)*0.08, first=rms.findIndex(v=>v>th);
+  if(first<0) return [a,b];
+  let last=rms.length-1; while(last>first && rms[last]<=th) last--;
+  return [Math.max(a,a+first*0.02-0.05), Math.min(b,a+(last+1)*0.02+0.15)];
+}
+// Cut one clip's text into short lines on word boundaries.
+function pieces(text){
+  const words=window.Intl&&Intl.Segmenter?[...new Intl.Segmenter('my',{granularity:'word'}).segment(text)].map(x=>x.segment):text.split(/(?<= )/);
+  const n=Math.ceil(text.length/28), target=text.length/n, out=[]; let line='';
+  for(const w of words){
+    if(line && !/^[\s။၊.,!?]+$/.test(w) && (line.length+w.length>32 || (out.length<n-1 && line.length+w.length/2>target))){ out.push(line); line=w; }
+    else line+=w;
+  }
+  if(line) out.push(line);
+  return out.map(x=>x.trim()).filter(Boolean);
+}
+const PROMPT=`The audio below is one recording (usually Burmese speech) split into numbered clips in order.
+Step 1: for EVERY clip, write exactly the words spoken in that clip, word for word, in the spoken language (Myanmar Unicode for Burmese). Never translate, paraphrase, summarise, tidy up or invent words. A word cut at a clip edge goes in only one of the two clips. If a clip has no speech, use "".
+Step 2: add a few edit ideas based on what you heard.
+Return JSON only:
+{"clips":[{"n":1,"text":"spoken words","highlight":"one key word copied from text"}],
+"title":"short hook, max 30 characters",
+"scenes":[{"clip":2,"emoji":"one emoji","big":"1-3 words or a number","sub":"short line"}],
+"sounds":[{"clip":2,"type":"pop|whoosh|ding"}]}
+Scenes: about 2 per 30 seconds, never on clip 1.`;
+async function request(){
+  const pcm=await pcm16(audio.buf), list=splitClips(pcm,16000), parts=[{text:PROMPT}];
+  for(let i=0;i<list.length;i++) parts.push({text:`Clip ${i+1}:`},{inline_data:{mime_type:'audio/wav',data:await wav(pcm.subarray(Math.round(list[i][0]*16000),Math.round(list[i][1]*16000)))}});
+  return {list,pcm,body:{contents:[{parts}],generationConfig:{responseMimeType:'application/json',temperature:0}}};
+}
+function apply(d,list,pcm){
+  const str=x=>String(x??'').slice(0,600), at=n=>list[Math.round(Number(n))-1];
+  const next=[];
+  for(const c of d.clips||[]){
+    const r=at(c.n), text=str(c.text).trim(); if(!r||!text) continue;
+    const [a,b]=voiced(pcm,16000,r[0],r[1]), ps=pieces(text), len=ps.reduce((n,p)=>n+p.length,0);
+    let t=a; for(const p of ps){ const e=t+(b-a)*p.length/len; next.push({start:t,end:e,text:p,hl:str(c.highlight)}); t=e; }
+  }
+  if(!next.length) throw new Error('စကားသံ စာတန်း မရပါ');
+  caps=next.sort((x,y)=>x.start-y.start);
+  scenes=(d.scenes||[]).filter(c=>at(c.clip)).map(c=>{ const s=at(c.clip)[0]; return {start:s,end:Math.min(at(c.clip)[1],s+1.8),emoji:str(c.emoji).slice(0,8),big:str(c.big).slice(0,40),sub:str(c.sub).slice(0,80)}; }).filter(c=>c.start>=2.5);
+  sounds=[...scenes.map(x=>({t:x.start,type:'whoosh'})),...(d.sounds||[]).filter(x=>at(x.clip)).map(x=>({t:at(x.clip)[0]+0.05,type:str(x.type)}))];
+  $('title').value=str(d.title).slice(0,80); showCaps();
 }
 function showCaps(){
   $('capbox').hidden=!caps.length;
@@ -331,7 +384,7 @@ $('ai').onclick=async()=>{
   try{
     say('🤖 AI က နားထောင်နေပါတယ်… (ခဏစောင့်ပါ)');
     if(!$('model').value) await loadModels();
-    const body={contents:[{parts:[{text:PROMPT},{inline_data:{mime_type:'audio/wav',data:await wav(audio.buf)}}]}],generationConfig:{responseMimeType:'application/json',temperature:0}};
+    const {list:clips,pcm,body}=await request();
     const all=[...$('model').options].map(o=>o.value), list=[...new Set([$('model').value,...all.filter(n=>n.includes('lite')).slice(0,2),...all.filter(n=>!n.includes('pro'))])].slice(0,6);
     let ok=false, last;
     for(let k=0;k<list.length && !ok;k++){
@@ -339,7 +392,7 @@ $('ai').onclick=async()=>{
       show(); const timer=setInterval(show,1000);
       try{
         const j=await api(`models/${list[k]}:generateContent`,body);
-        apply(JSON.parse((j.candidates?.[0]?.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||'').join('')));
+        apply(JSON.parse((j.candidates?.[0]?.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||'').join('')),clips,pcm);
         ok=true; $('model').value=list[k]; clearInterval(timer);
       }catch(e){
         clearInterval(timer);
